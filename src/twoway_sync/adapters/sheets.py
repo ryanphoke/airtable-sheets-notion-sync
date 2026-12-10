@@ -81,6 +81,7 @@ class SheetsSide:
     ):
         self.ws = worksheet
         self.schema = schema
+        self.col = schema.columns(self.name)  # field name -> sheet header
         self.limiter = limiter or RateLimiter(50, 60.0, burst=10)
         self._sleep = sleep
         self.request_count = 0
@@ -117,7 +118,7 @@ class SheetsSide:
                 raise SheetSchemaError(f"header {name!r} appears twice in {self.ws.title!r}")
             cols[name] = i
         s = self.schema
-        required = [s.id_field, *s.compare_fields] + ([s.modified_field] if s.modified_field else [])
+        required = [s.id_field, *self.col.values()] + ([s.modified_field] if s.modified_field else [])
         missing = [c for c in required if c not in cols]
         if missing:
             raise SheetSchemaError(f"worksheet {self.ws.title!r} is missing column(s): {', '.join(missing)}")
@@ -130,7 +131,7 @@ class SheetsSide:
         for i, row in enumerate(rows, start=2):
             if _blank(row):
                 continue
-            fields = {spec.name: to_canonical(spec.type, _cell(row, cols[spec.name])) for spec in s.compare_specs}
+            fields = {spec.name: to_canonical(spec.type, _cell(row, cols[self.col[spec.name]])) for spec in s.compare_specs}
             sid = str(_cell(row, cols[s.id_field])).strip() or None
             modified = parse_timestamp(_cell(row, cols[s.modified_field])) if s.modified_field else None
             out.append(SourceRecord(sid, fields, modified, ref=(i, fingerprint(row))))
@@ -178,7 +179,7 @@ class SheetsSide:
                 log.warning("Sheets: row for %s disappeared before it could be updated; skipping", w.sync_id)
                 continue
             for name, value in w.fields.items():
-                data.append({"range": a1(r, cols[name] + 1), "values": [[to_sheets(s.type_of(name), value)]]})
+                data.append({"range": a1(r, cols[self.col[name]] + 1), "values": [[to_sheets(s.type_of(name), value)]]})
             if s.modified_field:
                 data.append({"range": a1(r, cols[s.modified_field] + 1), "values": [[self._stamp(w)]]})
         if data:
@@ -218,7 +219,7 @@ class SheetsSide:
         row: list[Any] = [""] * width
         row[cols[s.id_field]] = "'" + w.sync_id
         for name, value in w.fields.items():
-            row[cols[name]] = to_sheets(s.type_of(name), value)
+            row[cols[self.col[name]]] = to_sheets(s.type_of(name), value)
         if s.modified_field:
             row[cols[s.modified_field]] = self._stamp(w)
         return row

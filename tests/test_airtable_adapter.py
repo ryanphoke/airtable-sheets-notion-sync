@@ -86,3 +86,15 @@ def test_client_errors_are_not_retried():
 def test_missing_token_is_a_clear_error():
     with pytest.raises(AirtableError, match="AIRTABLE_TOKEN"):
         AirtableSide("", "app", "t", SCHEMA)
+
+
+def test_mapped_column_names_on_the_airtable_side():
+    from twoway_sync.config import FieldSpec, Schema
+
+    schema = Schema(fields=(FieldSpec("Project", airtable="Name"), FieldSpec("Budget", "number", airtable="Cost ($)")))
+    api = FakeAirtable([{"Name": "X", "Cost ($)": 5, "Sync ID": "sync_1"}])
+    side = AirtableSide("pat", "app", "t", schema, limiter=RateLimiter(10_000, 1.0), session=api, sleep=lambda s: None)
+    [rec] = side.fetch()
+    assert rec.fields == {"Project": "X", "Budget": "5", "Deleted": ""}
+    side.apply(SideOps(updates=[Write("sync_1", {"Budget": "7"})]))
+    assert api.by_sync_id("sync_1")["Cost ($)"] == 7

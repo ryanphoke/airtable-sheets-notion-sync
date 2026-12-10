@@ -1,5 +1,9 @@
 # Two-Way Sync: Airtable and Google Sheets (with Conflict Handling)
 
+[![Tests](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/tests.yml/badge.svg)](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/tests.yml)
+[![Sync](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/sync.yml/badge.svg)](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/sync.yml)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
+
 Keeps an Airtable table and a Google Sheet in sync in both directions, so a team can work on one project tracker in whichever tool they prefer.
 
 Syncing sounds simple until two people edit the same row, someone sorts the sheet, a row is copy-pasted, or the job crashes halfway through. This project is mostly about those cases, and every one of them has a test.
@@ -13,7 +17,8 @@ Syncing sounds simple until two people edit the same row, someone sorts the shee
 - **Detects changes on both sides** by comparing each record against a stored snapshot of the last agreed state, and uses last-modified timestamps to decide who is newer.
 - **Resolves conflicts per field.** If both sides edited *different* fields of the same record, both edits are kept. If both edited the *same* field, the newest edit wins, and the conflict is written to a **"Sync log"** tab with both values.
 - **Handles additions and deletions.** Deletions are soft by default: the row on the other side gets its `Deleted` box ticked instead of disappearing. Hard deletes are one setting away.
-- **Runs every 5 minutes** on GitHub Actions, stays under both APIs' rate limits, and **never creates duplicates**, even after a crash or a lost state file.
+- **Runs on a schedule** on GitHub Actions, stays under both APIs' rate limits, and **never creates duplicates**, even after a crash or a lost state file. Each run posts a readable report (what changed, which conflicts were resolved) on its Actions page.
+- **Maps columns that are named differently** in each tool ("Due Date" in Airtable, "Deadline" in Sheets) with one line of config.
 
 ## How it works
 
@@ -53,7 +58,7 @@ Values are normalized before comparing. Airtable omits empty fields where Sheets
 
 ## Edge cases handled
 
-Each row links to the test that proves it (95 tests, under 1 s, no network).
+Each row links to the test that proves it (103 tests, under 1 s, no network).
 
 | Edge case | What happens | Test |
 |---|---|---|
@@ -77,10 +82,11 @@ Each row links to the test that proves it (95 tests, under 1 s, no network).
 | Two runs overlap | Second run blocked by a lock; stale locks expire | `test_overlapping_runs_are_blocked_by_the_lock` |
 | Sheet sorted, or rows inserted mid-sync | Rows found again by ID (or content), not position | `test_records_are_matched_by_id_not_row_position`, [test_sheets_adapter.py](tests/test_sheets_adapter.py) `test_id_is_written_to_the_right_row_even_after_rows_shift` |
 | Columns reordered, extra columns added | Columns found by header name; unknown columns untouched | `test_columns_are_found_by_header_name_not_position`, `test_updates_follow_the_id_after_a_sort_and_leave_other_cells_alone` |
+| Columns named differently in each tool | Mapped per side in config; the snapshot and log use one name | `test_mapped_column_names_are_read_and_written_under_the_sheet_header`, `test_mapped_column_names_on_the_airtable_side` |
 | Text that looks like a formula (`=IMPORTXML(...)`) | Written as literal text (no formula injection) | `test_text_is_written_literally_no_formula_injection` |
 | `00123`, `TRUE`, IDs that look like numbers | Stay text in Sheets | [test_normalize.py](tests/test_normalize.py) `test_native_conversions` |
 | Empty vs missing, `1500` vs `"1,500"`, date serials | Normalized; no phantom changes | `test_numbers_agree`, `test_dates_including_sheets_serial_numbers` |
-| Nothing changed | Zero writes; a quiet run is one Sheets read | `test_second_run_without_changes_writes_nothing`, `test_full_sync_through_the_sheets_adapter_uses_few_api_calls` |
+| Nothing changed | Zero writes; a quiet run only reads each side once | `test_second_run_without_changes_writes_nothing`, `test_full_sync_through_the_sheets_adapter_uses_few_api_calls` |
 | Airtable 429 rate limit | Waits Airtable's 30 s penalty, retries | [test_airtable_adapter.py](tests/test_airtable_adapter.py) `test_rate_limit_response_waits_30_seconds_and_retries` |
 | Transient 5xx / network errors | Exponential back-off with jitter; 4xx fails fast | [test_ratelimit_and_state.py](tests/test_ratelimit_and_state.py) |
 | More than 100 Airtable records / more than 10 writes | Paged reads, writes batched in tens | `test_fetch_pages_through_everything`, `test_writes_are_batched_in_tens` |
@@ -137,15 +143,45 @@ python -m twoway_sync watch         # sync every 3 s for 10 min: near-real-time,
 python -m twoway_sync log           # recent conflicts
 ```
 
+**Columns named differently?** Map them in `sync.toml`; nothing else changes:
+```toml
+[[fields]]
+name = "Due Date"      # the field's name in the snapshot and the Sync log
+type = "date"
+sheets = "Deadline"    # the Google Sheets header (or `airtable = "..."` for the Airtable side)
+```
+
 ### 4. Schedule it (GitHub Actions)
-[.github/workflows/sync.yml](.github/workflows/sync.yml) runs the sync in the cloud. It ships manual-only (Actions tab → *Run workflow*); uncomment the `schedule:` lines to run it every 5 minutes. On Airtable's free plan (1,000 API requests a month) use every 2 hours instead. Add the repository secrets `AIRTABLE_TOKEN`, `AIRTABLE_BASE_ID`, `GOOGLE_SHEET_ID` and `GOOGLE_SERVICE_ACCOUNT_JSON` (the key file's contents). A `concurrency` group keeps runs from overlapping. The SQLite snapshot is carried between runs in the Actions cache; if it is ever evicted, the next run rebuilds it safely (see the edge-cases table). A manual run can also be a dry run.
+[.github/workflows/sync.yml](.github/workflows/sync.yml) runs the sync **every 2 hours**, and on demand from the Actions tab (*Run workflow*, optionally as a dry run). Two hours fits Airtable's free plan, which allows 1,000 API requests a month; this schedule uses about 360. On a paid plan, change the cron to `*/5 * * * *` for every 5 minutes, GitHub's minimum.
+
+Add the repository secrets `AIRTABLE_TOKEN`, `AIRTABLE_BASE_ID`, `GOOGLE_SHEET_ID` and `GOOGLE_SERVICE_ACCOUNT_JSON` (the key file's contents). A `concurrency` group keeps runs from overlapping. The SQLite snapshot is carried between runs in the Actions cache; if it is ever evicted, the next run rebuilds it safely (see the edge-cases table).
+
+Each run writes a report to its page in the Actions tab:
+
+> ### Sync run: 2026-12-09 23:56 UTC
+> | | Airtable | Google Sheets |
+> |---|---|---|
+> | Created | 0 | 1 |
+> | Updated | 1 | 0 |
+> | Deleted | 0 | 0 |
+> | New Sync IDs written | 0 | 0 |
+>
+> **Sync log: 1 entry**
+>
+> | Event | Field | Airtable value | Google Sheets value | Winner | Details |
+> |---|---|---|---|---|---|
+> | conflict | Status | In progress | Done | Google Sheets | both edited since last sync; sheets is newer |
+>
+> API requests: Airtable 3, Google Sheets 7
+
+If a run is refused (for example by the mass-deletion guard), the report says so and that nothing was changed.
 
 ## Rate limits
 
 | API | Limit | What the sync does |
 |---|---|---|
 | Airtable | 5 requests/s per base; a 429 blocks for 30 s | Token bucket at 4/s; 100-record pages; writes in batches of 10; honours the 30 s penalty |
-| Google Sheets | 60 write requests/min per user | Token bucket at 50/min (burst 10); one read + one batched write per phase. A quiet run is **1 request**, a busy one about 6 |
+| Google Sheets | 60 write requests/min per user | Token bucket at 50/min (burst 10); one read + one batched write per phase. A quiet run is **3 requests** (open the sheet and tab, one read), a busy one about 7 |
 
 ## Design decisions
 
@@ -155,6 +191,7 @@ python -m twoway_sync log           # recent conflicts
 - **Row order isn't synced.** Order is a per-person view preference (that's half the reason people pick different tools), and Airtable's API can't set it anyway: order belongs to each view, not the records. To make both tools look the same, give both the same sort (e.g. Due Date).
 - **No content matching for new rows.** Two rows both called "Kickoff" might be different meetings; guessing would merge them. Only the ID links records.
 - **Refuse suspicious runs.** If a side suddenly returns nothing, or a run would delete more than half the records, it stops without changing anything.
+- **Tools are adapters.** The engine never talks to Airtable or Sheets directly; each tool is one adapter with three methods (`fetch`, `assign_ids`, `apply`). Syncing Notion, HubSpot or a database instead means writing one new adapter; the conflict, deletion and duplicate handling come for free.
 
 ## Project layout
 
@@ -167,15 +204,15 @@ src/twoway_sync/
   adapters/airtable.py  REST API: paging, batches of 10, 429 handling
   adapters/sheets.py    gspread: header mapping, row relocation, Sync log tab
   adapters/memory.py    in-memory side for tests and the demo
+  summary.py          the Markdown run report for GitHub Actions
   demo.py, cli.py
-tests/                95 tests; fakes.py emulates the Airtable API and a worksheet
+tests/                103 tests; fakes.py emulates the Airtable API and a worksheet
 apps_script/          per-row Last Modified stamp for Sheets
-.github/workflows/    5-minute sync cron + test matrix
+.github/workflows/    scheduled sync + test matrix
 ```
 
 ## Limitations
 
 - Synced field types: text, single select, number, checkbox, date. Attachments, linked records and multi-selects are not synced.
-- Field names must match on both sides.
 - Conflict timestamps are per record (that's what Airtable provides), so "newest" means the record edited most recently.
 - GitHub's cron can start a few minutes late under load. For tighter timing, run the same `python -m twoway_sync run` from Lambda or any scheduler; the lock prevents overlaps.

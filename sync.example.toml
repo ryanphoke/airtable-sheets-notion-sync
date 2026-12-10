@@ -25,8 +25,14 @@ worksheet = "Projects"
 log_worksheet = "Sync log"        # created automatically on the first conflict
 requests_per_minute = 50          # Sheets' limit is 60 writes/min per user
 
-# The synced columns. Names must match on both sides; order doesn't matter.
+# The synced columns; column order doesn't matter on either side.
 # Types: text, select, number, checkbox, date
+# If a column is named differently in one tool, map it with `airtable` / `sheets`:
+#   [[fields]]
+#   name = "Due Date"          # the field's name in the snapshot and the Sync log
+#   type = "date"
+#   sheets = "Deadline"        # the header in Google Sheets
+#   airtable = "Due"           # the field name in Airtable
 [[fields]]
 name = "Project"
 type = "text"

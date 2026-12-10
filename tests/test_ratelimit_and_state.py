@@ -108,3 +108,15 @@ def test_dotenv_loads_values_but_never_overrides_real_env(tmp_path, monkeypatch)
     assert os.environ["GOOGLE_SHEET_ID"] == "sheet-abc"
     assert os.environ["AIRTABLE_BASE_ID"] == "from-real-env"
     assert load_dotenv(tmp_path / "missing.env") == []
+
+
+def test_config_column_mapping():
+    schema = build_schema(
+        [{"name": "Due Date", "type": "date", "sheets": "Deadline"}, {"name": "Project", "airtable": "Name"}], {}
+    )
+    assert schema.columns("sheets")["Due Date"] == "Deadline"
+    assert schema.columns("airtable") == {"Due Date": "Due Date", "Project": "Name", "Deleted": "Deleted"}
+    with pytest.raises(ConfigError, match="same sheets column"):
+        build_schema([{"name": "A", "sheets": "X"}, {"name": "B", "sheets": "X"}], {})
+    with pytest.raises(ConfigError, match="bookkeeping column Sync ID"):
+        build_schema([{"name": "A", "airtable": "Sync ID"}], {})

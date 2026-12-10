@@ -1,12 +1,11 @@
 name: Sync Airtable <-> Google Sheets
 
 on:
-  # Uncomment to run on a schedule. Every 5 minutes is GitHub's minimum (runs can
-  # start a few minutes late). Each run costs at least one Airtable API request:
-  # Airtable's free plan allows 1,000 a month, so use "0 */2 * * *" (every 2 hours)
-  # there, and every 5 minutes on a paid plan.
-  # schedule:
-  #   - cron: "*/5 * * * *"
+  schedule:
+    # Every 2 hours. Each run costs at least one Airtable API request, and
+    # Airtable's free plan allows 1,000 a month (this uses ~360). On a paid plan,
+    # use "*/5 * * * *" (every 5 minutes, GitHub's minimum; runs may start late).
+    - cron: "0 */2 * * *"
   workflow_dispatch:
     inputs:
       dry_run:

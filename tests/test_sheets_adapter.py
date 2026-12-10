@@ -177,3 +177,28 @@ def test_delete_and_create_in_the_same_run_leave_no_gap():
     side.fetch()
     side.apply(SideOps(deletes=["sync_B"], creates=[Write("sync_N", {"Project": "New"}, T0)]))
     assert ws.column("Project")[:4] == ["A", "C", "New", ""]
+
+
+MAPPED = Schema(fields=(
+    FieldSpec("Project", sheets="Task"),
+    FieldSpec("Due Date", "date", airtable="Due Date", sheets="Deadline"),
+))
+
+
+def test_mapped_column_names_are_read_and_written_under_the_sheet_header():
+    ws = FakeWorksheet([["Deadline", "Task", "Sync ID", "Deleted", "Last Modified"],
+                        [46364, "Ship it", "sync_1", False, ""]])
+    side = SheetsSide(ws, MAPPED, limiter=RateLimiter(10_000, 1.0))
+    [rec] = side.fetch()
+    assert rec.fields == {"Project": "Ship it", "Due Date": "2026-12-08", "Deleted": ""}, "canonical names inside"
+
+    side.apply(SideOps(updates=[Write("sync_1", {"Due Date": "2027-01-02"}, T0)],
+                       creates=[Write("sync_2", {"Project": "New", "Due Date": "", "Deleted": ""}, T0)]))
+    assert ws.row_where("Sync ID", "sync_1")["Deadline"] == "2027-01-02"
+    assert ws.row_where("Sync ID", "sync_2")["Task"] == "New"
+
+
+def test_a_missing_mapped_column_is_reported_by_its_sheet_name():
+    ws = FakeWorksheet([["Project", "Due Date", "Sync ID", "Deleted", "Last Modified"]])
+    with pytest.raises(SheetSchemaError, match="Task, Deadline"):
+        SheetsSide(ws, MAPPED).fetch()

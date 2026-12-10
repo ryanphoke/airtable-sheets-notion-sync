@@ -53,6 +53,7 @@ class AirtableSide:
 
         self.url = f"{API_ROOT}/{base_id}/{quote(table, safe='')}"
         self.schema = schema
+        self.col = schema.columns(self.name)  # field name -> Airtable column name
         self.limiter = limiter or RateLimiter(4, 1.0)
         self.session = session or requests.Session()
         self.session.headers.update({"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
@@ -86,7 +87,7 @@ class AirtableSide:
 
     def fetch(self) -> list[SourceRecord]:
         s = self.schema
-        wanted = [s.id_field, *s.compare_fields] + ([s.modified_field] if s.modified_field else [])
+        wanted = [s.id_field, *self.col.values()] + ([s.modified_field] if s.modified_field else [])
         base_params = [("pageSize", "100")] + [("fields[]", f) for f in wanted]
         records: list[SourceRecord] = []
         self._record_ids = {}
@@ -97,7 +98,7 @@ class AirtableSide:
             for raw in data.get("records", []):
                 f = raw.get("fields", {})
                 sid = str(f.get(s.id_field, "") or "").strip() or None
-                fields = {spec.name: to_canonical(spec.type, f.get(spec.name)) for spec in s.compare_specs}
+                fields = {spec.name: to_canonical(spec.type, f.get(self.col[spec.name])) for spec in s.compare_specs}
                 modified = parse_timestamp(f.get(s.modified_field)) if s.modified_field else None
                 records.append(
                     SourceRecord(sid, fields, modified or parse_timestamp(raw.get("createdTime")), ref=raw["id"])
@@ -141,5 +142,5 @@ class AirtableSide:
 
     def _native(self, fields: dict[str, str]) -> dict[str, Any]:
         # The Last Modified field is computed by Airtable, so it's never written.
-        return {name: to_airtable(self.schema.type_of(name), v) for name, v in fields.items()}
+        return {self.col[name]: to_airtable(self.schema.type_of(name), v) for name, v in fields.items()}
 

@@ -14,10 +14,23 @@ class ConfigError(ValueError):
     pass
 
 
+SIDES = ("airtable", "sheets")
+
+
 @dataclass(frozen=True)
 class FieldSpec:
+    """One synced field. `name` is the field's canonical name (used in the
+    snapshot and the Sync log); `airtable` / `sheets` override the column name
+    on that side, for when the two tools don't use the same name."""
+
     name: str
     type: str = "text"
+    airtable: str | None = None
+    sheets: str | None = None
+
+    def column(self, side: str) -> str:
+        """This field's column name in the given tool ("airtable" or "sheets")."""
+        return getattr(self, side, None) or self.name
 
 
 @dataclass(frozen=True)
@@ -46,6 +59,10 @@ class Schema:
             if f.name == name:
                 return f.type
         raise KeyError(name)
+
+    def columns(self, side: str) -> dict[str, str]:
+        """Canonical field name -> column name in the given tool."""
+        return {f.name: f.column(side) for f in self.compare_specs}
 
 
 @dataclass
@@ -134,7 +151,8 @@ def build_schema(raw_fields: list[dict], sync: dict) -> Schema:
             raise ConfigError("every [[fields]] entry needs a name")
         if ftype not in FIELD_TYPES:
             raise ConfigError(f"field {name!r}: type must be one of {', '.join(FIELD_TYPES)}")
-        specs.append(FieldSpec(name, ftype))
+        overrides = {side: str(f[side]).strip() for side in SIDES if str(f.get(side, "")).strip()}
+        specs.append(FieldSpec(name, ftype, **overrides))
     schema = Schema(
         fields=tuple(specs),
         id_field=sync.get("id_field", "Sync ID"),
@@ -150,6 +168,12 @@ def build_schema(raw_fields: list[dict], sync: dict) -> Schema:
         raise ConfigError("field names must be unique")
     if clash := reserved.intersection(names):
         raise ConfigError(f"{', '.join(sorted(clash))} is a bookkeeping column; don't list it under [[fields]]")
+    for side in SIDES:
+        columns = [f.column(side) for f in specs]
+        if len(set(columns)) != len(columns):
+            raise ConfigError(f"two fields map to the same {side} column")
+        if clash := reserved.intersection(columns):
+            raise ConfigError(f"a field maps to the {side} bookkeeping column {', '.join(sorted(clash))}")
     return schema
 
 

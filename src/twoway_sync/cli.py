@@ -6,7 +6,7 @@ import argparse
 import logging
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 from rich.console import Console
 from rich.markup import escape
@@ -18,6 +18,7 @@ from twoway_sync.config import Config, ConfigError, load_config, load_dotenv
 from twoway_sync.engine import SafetyError, SyncEngine
 from twoway_sync.models import Plan
 from twoway_sync.state import LockError, StateStore
+from twoway_sync.summary import failure_summary, run_summary, write_step_summary
 
 # Windows consoles and CI logs default to legacy code pages; the output uses ✓ ⟳ etc.
 for _stream in (sys.stdout, sys.stderr):
@@ -79,14 +80,22 @@ def cmd_run(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     cfg.settings.allow_mass_delete = args.force
     engine, state = build_engine(cfg)
+    started = datetime.now(timezone.utc)
     try:
         plan = engine.run(dry_run=args.dry_run)
+    except Exception as exc:
+        refused = isinstance(exc, (SafetyError, LockError, ConfigError, AirtableError, SheetSchemaError))
+        write_step_summary(failure_summary(exc, started, nothing_written=refused))
+        raise
     finally:
         state.close()
     print_plan(plan, "Planned changes (dry run, nothing written)" if args.dry_run else "Applied changes")
     console.print(("[yellow]DRY RUN[/] " if args.dry_run else "") + plan.describe())
-    side_requests = {s.label: getattr(s, "request_count", "?") for s in (engine.left, engine.right)}
-    console.print("API requests: " + ", ".join(f"{k} {v}" for k, v in side_requests.items()))
+    sides = (engine.left, engine.right)
+    requests = {s.name: getattr(s, "request_count", "?") for s in sides}
+    console.print("API requests: " + ", ".join(f"{s.label} {requests[s.name]}" for s in sides))
+    labels = {s.name: s.label for s in sides}
+    write_step_summary(run_summary(plan, labels, requests, started, dry_run=args.dry_run))
     return 0
 
 
