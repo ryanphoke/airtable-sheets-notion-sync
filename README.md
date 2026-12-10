@@ -3,6 +3,7 @@
 [![Tests](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/tests.yml/badge.svg)](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/tests.yml)
 [![Sync](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/sync.yml/badge.svg)](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/sync.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
 Keeps an Airtable table and a Google Sheet in sync in both directions, so a team can work on one project tracker in whichever tool they prefer.
 
@@ -216,3 +217,7 @@ apps_script/          per-row Last Modified stamp for Sheets
 - Synced field types: text, single select, number, checkbox, date. Attachments, linked records and multi-selects are not synced.
 - Conflict timestamps are per record (that's what Airtable provides), so "newest" means the record edited most recently.
 - GitHub's cron can start a few minutes late under load. For tighter timing, run the same `python -m twoway_sync run` from Lambda or any scheduler; the lock prevents overlaps.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
