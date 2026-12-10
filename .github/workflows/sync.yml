@@ -1,0 +1,65 @@
+name: Sync Airtable <-> Google Sheets
+
+on:
+  # Uncomment to run on a schedule. Every 5 minutes is GitHub's minimum (runs can
+  # start a few minutes late). Each run costs at least one Airtable API request:
+  # Airtable's free plan allows 1,000 a month, so use "0 */2 * * *" (every 2 hours)
+  # there, and every 5 minutes on a paid plan.
+  # schedule:
+  #   - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Plan only, write nothing"
+        type: boolean
+        default: false
+
+# Never run two syncs at once; a queued run waits for the current one.
+concurrency:
+  group: two-way-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install .
+
+      # The snapshot lives in SQLite and is carried between runs in the Actions
+      # cache. If it is ever evicted, the next run rebuilds it without
+      # duplicating anything (see "Lost sync state" in the README).
+      - name: Restore sync state
+        uses: actions/cache/restore@v4
+        with:
+          path: sync_state.db
+          key: sync-state-${{ github.run_id }}
+          restore-keys: sync-state-
+
+      - name: Write config
+        run: cp sync.example.toml sync.toml
+
+      - name: Sync
+        env:
+          AIRTABLE_TOKEN: ${{ secrets.AIRTABLE_TOKEN }}
+          AIRTABLE_BASE_ID: ${{ secrets.AIRTABLE_BASE_ID }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: python -m twoway_sync run --config sync.toml ${{ inputs.dry_run && '--dry-run' || '' }}
+
+      - name: Save sync state
+        if: always() && hashFiles('sync_state.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: sync_state.db
+          key: sync-state-${{ github.run_id }}-${{ github.run_attempt }}

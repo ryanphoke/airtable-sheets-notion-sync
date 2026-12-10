@@ -1,0 +1,56 @@
+# Copy to sync.toml. Secrets come from environment variables, never this file:
+#   AIRTABLE_TOKEN                personal access token (scopes: data.records:read, data.records:write)
+#   GOOGLE_SERVICE_ACCOUNT_JSON   service-account key JSON contents (CI), or
+#   GOOGLE_APPLICATION_CREDENTIALS  path to the key file (local)
+# ${VAR} references below are filled in from the environment.
+
+[sync]
+id_field = "Sync ID"              # text column on both sides; filled in by the sync
+modified_field = "Last Modified"  # Airtable: "Last modified time" field. Sheets: stamped by apps_script/last_modified.gs
+deleted_field = "Deleted"         # checkbox on both sides (soft mode only)
+deletion_mode = "soft"            # soft = tick Deleted on the other side; hard = delete the row there too
+tie_breaker = "airtable"          # wins when both edits have the same (or no) timestamp
+max_delete_fraction = 0.5         # refuse a run that would delete more than half of the records...
+mass_delete_min_records = 10      # ...once at least this many are synced (override with --force)
+state_path = "sync_state.db"
+
+[airtable]
+base_id = "${AIRTABLE_BASE_ID}"
+table = "Projects"
+requests_per_second = 4           # Airtable's limit is 5/s per base
+
+[sheets]
+spreadsheet_id = "${GOOGLE_SHEET_ID}"
+worksheet = "Projects"
+log_worksheet = "Sync log"        # created automatically on the first conflict
+requests_per_minute = 50          # Sheets' limit is 60 writes/min per user
+
+# The synced columns. Names must match on both sides; order doesn't matter.
+# Types: text, select, number, checkbox, date
+[[fields]]
+name = "Project"
+type = "text"
+
+[[fields]]
+name = "Owner"
+type = "text"
+
+[[fields]]
+name = "Status"
+type = "select"
+
+[[fields]]
+name = "Priority"
+type = "select"
+
+[[fields]]
+name = "Due Date"
+type = "date"
+
+[[fields]]
+name = "Budget"
+type = "number"
+
+[[fields]]
+name = "Notes"
+type = "text"
