@@ -1,7 +1,7 @@
 # Two-Way Sync: Airtable, Google Sheets and Notion (with Conflict Handling)
 
-[![Tests](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/tests.yml/badge.svg)](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/tests.yml)
-[![Sync](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/sync.yml/badge.svg)](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/sync.yml)
+[![Tests](https://github.com/ryanphoke/airtable-sheets-notion-sync/actions/workflows/tests.yml/badge.svg)](https://github.com/ryanphoke/airtable-sheets-notion-sync/actions/workflows/tests.yml)
+[![Sync](https://github.com/ryanphoke/airtable-sheets-notion-sync/actions/workflows/sync.yml/badge.svg)](https://github.com/ryanphoke/airtable-sheets-notion-sync/actions/workflows/sync.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
