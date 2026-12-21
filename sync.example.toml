@@ -2,17 +2,23 @@
 #   AIRTABLE_TOKEN                personal access token (scopes: data.records:read, data.records:write)
 #   GOOGLE_SERVICE_ACCOUNT_JSON   service-account key JSON contents (CI), or
 #   GOOGLE_APPLICATION_CREDENTIALS  path to the key file (local)
+#   NOTION_TOKEN                  internal integration secret (only if Notion is synced)
+#   SYNC_SIDES                    optional, overrides `sides` below, e.g. "airtable,sheets,notion"
 # ${VAR} references below are filled in from the environment.
 
 [sync]
+# The tools to sync: any two of airtable, sheets, notion. With all three, the
+# first is the hub, and each of the others syncs with it in turn.
+sides = ["airtable", "sheets"]
 id_field = "Sync ID"              # text column on both sides; filled in by the sync
 modified_field = "Last Modified"  # Airtable: "Last modified time" field. Sheets: stamped by apps_script/last_modified.gs
 deleted_field = "Deleted"         # checkbox on both sides (soft mode only)
 deletion_mode = "soft"            # soft = tick Deleted on the other side; hard = delete the row there too
 tie_breaker = "airtable"          # wins when both edits have the same (or no) timestamp
+                                  # (in a pair without it, the hub breaks ties)
 max_delete_fraction = 0.5         # refuse a run that would delete more than half of the records...
 mass_delete_min_records = 10      # ...once at least this many are synced (override with --force)
-state_path = "sync_state.db"
+state_path = "sync_state.db"     # with three tools, the second pair adds sync_state-notion.db
 
 [airtable]
 base_id = "${AIRTABLE_BASE_ID}"
@@ -25,6 +31,11 @@ worksheet = "Projects"
 log_worksheet = "Sync log"        # created automatically on the first conflict
 requests_per_minute = 50          # Sheets' limit is 60 writes/min per user
 
+[notion]                          # only read when notion is in `sides`
+database_id = "${NOTION_DATABASE_ID}"  # the 32-character ID in the database's URL
+# data_source = "Projects"        # only if the database has more than one data source
+requests_per_second = 2.5         # Notion's limit is about 3/s per integration
+
 # The synced columns; column order doesn't matter on either side.
 # Types: text, select, number, checkbox, date
 # If a column is named differently in one tool, map it with `airtable` / `sheets`:
@@ -33,9 +44,11 @@ requests_per_minute = 50          # Sheets' limit is 60 writes/min per user
 #   type = "date"
 #   sheets = "Deadline"        # the header in Google Sheets
 #   airtable = "Due"           # the field name in Airtable
+#   notion = "Deadline"        # the property name in Notion
 [[fields]]
 name = "Project"
 type = "text"
+notion = "Name"                   # Notion's title property
 
 [[fields]]
 name = "Owner"

@@ -119,3 +119,17 @@ def test_a_stale_lock_from_a_crashed_run_expires(synced):
     synced.state.acquire_lock("crashed-runner", synced.clock.now, ttl_seconds=60)
     synced.later(minutes=5)
     synced.sync()  # no error
+
+
+def test_a_blank_row_without_an_id_is_ignored_until_someone_types_in_it(env):
+    env.at.add({"Project": "Real"})
+    blank = env.gs.add({})  # an empty row, e.g. Notion's "+ New" left untouched
+    env.sync()
+    assert blank.sync_id is None, "no ID written into the blank row"
+    assert len(env.at.rows) == 1 and len(env.gs.rows) == 2
+
+    blank.fields["Project"] = "Filled in later"
+    blank.modified_at = env.later()
+    env.sync()
+    assert blank.sync_id and env.at.find_by("Project", "Filled in later")
+    env.assert_in_sync()

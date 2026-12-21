@@ -6,3 +6,4 @@ sync.toml
 .env
 service_account*.json
 sync_state.db*
+sync_state-*.db*

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "twoway-sync"
 version = "1.0.0"
-description = "Two-way sync between Airtable and Google Sheets, with conflict handling"
+description = "Two-way sync between Airtable, Google Sheets and Notion, with conflict handling"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

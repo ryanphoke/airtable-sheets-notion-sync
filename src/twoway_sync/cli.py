@@ -12,10 +12,14 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from dataclasses import replace
+
 from twoway_sync.adapters.airtable import AirtableError
+from twoway_sync.adapters.notion import NotionError
 from twoway_sync.adapters.sheets import SheetSchemaError
-from twoway_sync.config import Config, ConfigError, load_config, load_dotenv
+from twoway_sync.config import LABELS, Config, ConfigError, load_config, load_dotenv
 from twoway_sync.engine import SafetyError, SyncEngine
+from twoway_sync.hub import HubSync, PairResult
 from twoway_sync.models import Plan
 from twoway_sync.state import LockError, StateStore
 from twoway_sync.summary import failure_summary, run_summary, write_step_summary
@@ -27,16 +31,57 @@ for _stream in (sys.stdout, sys.stderr):
 
 console = Console()
 
+# Errors that stop a run before anything is written; reported without a traceback.
+REFUSALS = (SafetyError, LockError, ConfigError, AirtableError, SheetSchemaError, NotionError)
 
-def build_engine(cfg: Config) -> tuple[SyncEngine, StateStore]:
-    from twoway_sync.adapters.airtable import AirtableSide
-    from twoway_sync.adapters.sheets import connect
 
-    state = StateStore(cfg.settings.state_path)
-    airtable = AirtableSide.from_config(cfg.airtable, cfg.schema)
-    sheets, log_sink = connect(cfg.sheets, cfg.schema, {airtable.name: airtable.label})
-    engine = SyncEngine(airtable, sheets, state, cfg.schema, cfg.settings, log_sinks=[log_sink])
-    return engine, state
+class Sync:
+    """The configured tools, one engine per pair, and their state files."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.sides: dict = {}
+        self.states: list[StateStore] = []
+        log_sinks = []
+        labels = {s: LABELS[s] for s in cfg.sides}  # Sync log columns, in the configured order
+        for name in cfg.sides:
+            if name == "airtable":
+                from twoway_sync.adapters.airtable import AirtableSide
+
+                self.sides[name] = AirtableSide.from_config(cfg.airtable, cfg.schema)
+            elif name == "notion":
+                from twoway_sync.adapters.notion import NotionSide
+
+                self.sides[name] = NotionSide.from_config(cfg.notion, cfg.schema)
+            elif name == "sheets":
+                from twoway_sync.adapters.sheets import connect
+
+                self.sides[name], sink = connect(cfg.sheets, cfg.schema, labels)
+                log_sinks.append(sink)
+        engines = []
+        for hub, other in cfg.pairs:
+            state = StateStore(cfg.state_path(other))
+            self.states.append(state)
+            tie = cfg.settings.tie_breaker if cfg.settings.tie_breaker in (hub, other) else hub
+            engines.append(SyncEngine(self.sides[hub], self.sides[other], state, cfg.schema,
+                                      replace(cfg.settings, tie_breaker=tie), log_sinks=log_sinks))
+        self.hub = HubSync(engines)
+
+    @property
+    def labels(self) -> dict[str, str]:
+        return {n: s.label for n, s in self.sides.items()}
+
+    def requests(self) -> dict[str, object]:
+        return {n: getattr(s, "request_count", "?") for n, s in self.sides.items()}
+
+    def close(self) -> None:
+        for state in self.states:
+            state.close()
+
+
+def pair_title(result: PairResult, labels: dict[str, str]) -> str:
+    left, right = result.sides
+    return f"{labels[left]} ↔ {labels[right]}" + (" (second pass)" if result.follow_up else "")
 
 
 def print_plan(plan: Plan, title: str) -> None:
@@ -79,23 +124,27 @@ def print_log(entries, title: str = "Sync log") -> None:
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     cfg.settings.allow_mass_delete = args.force
-    engine, state = build_engine(cfg)
+    sync = Sync(cfg)
     started = datetime.now(timezone.utc)
     try:
-        plan = engine.run(dry_run=args.dry_run)
+        results = sync.hub.run(dry_run=args.dry_run)
     except Exception as exc:
-        refused = isinstance(exc, (SafetyError, LockError, ConfigError, AirtableError, SheetSchemaError))
-        write_step_summary(failure_summary(exc, started, nothing_written=refused))
+        write_step_summary(failure_summary(exc, started, nothing_written=isinstance(exc, REFUSALS)))
         raise
     finally:
-        state.close()
-    print_plan(plan, "Planned changes (dry run, nothing written)" if args.dry_run else "Applied changes")
-    console.print(("[yellow]DRY RUN[/] " if args.dry_run else "") + plan.describe())
-    sides = (engine.left, engine.right)
-    requests = {s.name: getattr(s, "request_count", "?") for s in sides}
-    console.print("API requests: " + ", ".join(f"{s.label} {requests[s.name]}" for s in sides))
-    labels = {s.name: s.label for s in sides}
-    write_step_summary(run_summary(plan, labels, requests, started, dry_run=args.dry_run))
+        sync.close()
+    labels, requests = sync.labels, sync.requests()
+    if args.dry_run and len(results) > 1:
+        console.print("[yellow]Each pair is planned on its own; changes one pair would carry to the hub "
+                      "reach the other tools on the real run.[/]")
+    for result in results:
+        title = pair_title(result, labels)
+        print_plan(result.plan, f"{title}: " + ("planned changes (dry run, nothing written)" if args.dry_run else "applied changes"))
+        console.print(("[yellow]DRY RUN[/] " if args.dry_run else "") + f"{title}: {result.plan.describe()}")
+        pair_labels = {n: labels[n] for n in result.sides}
+        write_step_summary(run_summary(result.plan, pair_labels, {}, started, dry_run=args.dry_run, pair=title))
+    console.print("API requests: " + ", ".join(f"{labels[n]} {v}" for n, v in requests.items()))
+    write_step_summary("API requests: " + ", ".join(f"{labels[n]} {v}" for n, v in requests.items()) + "\n")
     return 0
 
 
@@ -109,7 +158,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
     cfg = load_config(args.config)
     interval = max(2.0, args.interval)
-    engine, state = build_engine(cfg)
+    sync = Sync(cfg)
     logging.getLogger("twoway_sync").setLevel(logging.WARNING)  # one line per change, not per cycle
     deadline = time.monotonic() + args.minutes * 60
     cycles = changes = 0
@@ -122,13 +171,17 @@ def cmd_watch(args: argparse.Namespace) -> int:
             started = time.monotonic()
             cycles += 1
             try:
-                plan = engine.run()
-                if not plan.is_noop():
-                    changes += 1
+                changed = False
+                for result in sync.hub.run():
+                    plan = result.plan
+                    if plan.is_noop():
+                        continue
+                    changed = True
                     console.print(f"[dim]{datetime.now():%H:%M:%S}[/] [bold cyan]⟳[/] {escape(short(plan))}")
                     for entry in plan.log:
                         console.print(f"         [yellow]{entry.event}[/] {escape(entry.field)} → {escape(entry.winner)} wins")
-            except (SafetyError, LockError, ConfigError, AirtableError, SheetSchemaError):
+                changes += changed
+            except REFUSALS:
                 raise
             except Exception as exc:  # transient (network, quota): report and keep watching
                 console.print(f"[dim]{datetime.now():%H:%M:%S}[/] [red]sync failed, retrying next cycle:[/] {escape(str(exc))}")
@@ -136,8 +189,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        state.close()
-    requests = ", ".join(f"{s.label} {getattr(s, 'request_count', '?')}" for s in (engine.left, engine.right))
+        sync.close()
+    requests = ", ".join(f"{sync.labels[n]} {v}" for n, v in sync.requests().items())
     console.print(f"stopped after {cycles} cycles, {changes} with changes. API requests: {requests}")
     return 0
 
@@ -145,25 +198,29 @@ def cmd_watch(args: argparse.Namespace) -> int:
 def cmd_check(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     console.print(f"config OK: {len(cfg.schema.fields)} synced fields, deletion mode {cfg.schema.deletion_mode}")
-    engine, state = build_engine(cfg)
+    sync = Sync(cfg)
     try:
-        for side in (engine.left, engine.right):
+        for side in sync.sides.values():
             records = side.fetch()
             without_id = sum(1 for r in records if not r.sync_id)
             console.print(f"[green]✓[/] {side.label}: {len(records)} rows readable, {without_id} without a Sync ID yet")
-        console.print(f"state: {len(state.load_snapshot())} records in snapshot, {state.run_count()} runs recorded")
+        for (hub, other), state in zip(cfg.pairs, sync.states):
+            console.print(f"state {LABELS[hub]} ↔ {LABELS[other]}: {len(state.load_snapshot())} records in snapshot, "
+                          f"{state.run_count()} runs recorded")
     finally:
-        state.close()
+        sync.close()
     return 0
 
 
 def cmd_log(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
-    state = StateStore(cfg.settings.state_path)
-    try:
-        print_log(state.recent_log(args.n), f"Last {args.n} sync log entries")
-    finally:
-        state.close()
+    for hub, other in cfg.pairs:
+        state = StateStore(cfg.state_path(other))
+        try:
+            title = f"Last {args.n} sync log entries" + (f", {LABELS[hub]} ↔ {LABELS[other]}" if len(cfg.pairs) > 1 else "")
+            print_log(state.recent_log(args.n), title)
+        finally:
+            state.close()
     return 0
 
 
@@ -175,7 +232,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="twoway-sync", description="Two-way sync: Airtable <-> Google Sheets")
+    parser = argparse.ArgumentParser(prog="twoway-sync", description="Two-way sync between Airtable, Google Sheets and Notion")
     parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     parser.add_argument("--env-file", default=".env", help="file of KEY=VALUE secrets (default: .env)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -215,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv(args.env_file)
     try:
         return args.fn(args)
-    except (ConfigError, SafetyError, LockError, AirtableError, SheetSchemaError) as exc:
+    except REFUSALS as exc:
         console.print(f"[red]error:[/] {escape(str(exc))}")
         return 2
 

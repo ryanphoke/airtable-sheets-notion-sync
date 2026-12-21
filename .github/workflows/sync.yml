@@ -1,4 +1,4 @@
-name: Sync Airtable <-> Google Sheets
+name: Sync Airtable <-> Google Sheets (<-> Notion)
 
 on:
   schedule:
@@ -35,13 +35,13 @@ jobs:
 
       - run: pip install .
 
-      # The snapshot lives in SQLite and is carried between runs in the Actions
-      # cache. If it is ever evicted, the next run rebuilds it without
+      # The snapshot lives in SQLite (one file per pair of tools) and is carried
+      # between runs in the Actions cache. If it is ever evicted, the next run rebuilds it without
       # duplicating anything (see "Lost sync state" in the README).
       - name: Restore sync state
         uses: actions/cache/restore@v4
         with:
-          path: sync_state.db
+          path: sync_state*.db
           key: sync-state-${{ github.run_id }}
           restore-keys: sync-state-
 
@@ -54,11 +54,16 @@ jobs:
           AIRTABLE_BASE_ID: ${{ secrets.AIRTABLE_BASE_ID }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          # To add Notion: set the repository variable SYNC_SIDES to "airtable,sheets,notion"
+          # and add the NOTION_TOKEN and NOTION_DATABASE_ID secrets. Unset, it syncs the two.
+          SYNC_SIDES: ${{ vars.SYNC_SIDES }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
         run: python -m twoway_sync run --config sync.toml ${{ inputs.dry_run && '--dry-run' || '' }}
 
       - name: Save sync state
-        if: always() && hashFiles('sync_state.db') != ''
+        if: always() && hashFiles('sync_state*.db') != ''
         uses: actions/cache/save@v4
         with:
-          path: sync_state.db
+          path: sync_state*.db
           key: sync-state-${{ github.run_id }}-${{ github.run_attempt }}
