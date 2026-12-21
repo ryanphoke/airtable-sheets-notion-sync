@@ -293,5 +293,6 @@ def connect(cfg: SheetsConfig, schema: Schema, left_labels: dict[str, str]) -> t
     worksheet = bootstrap.call(spreadsheet.worksheet, cfg.worksheet)
     side = SheetsSide(worksheet, schema, limiter=limiter)
     side.request_count = bootstrap.request_count
-    labels = {**left_labels, side.name: side.label}
+    labels = {**left_labels}
+    labels.setdefault(side.name, side.label)  # keep the caller's column order
     return side, SheetsLogSink(spreadsheet, cfg.log_worksheet, labels, side.call)

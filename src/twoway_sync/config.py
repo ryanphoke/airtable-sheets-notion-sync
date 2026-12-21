@@ -14,22 +14,24 @@ class ConfigError(ValueError):
     pass
 
 
-SIDES = ("airtable", "sheets")
+SIDES = ("airtable", "sheets", "notion")  # every tool there is an adapter for
+LABELS = {"airtable": "Airtable", "sheets": "Google Sheets", "notion": "Notion"}
 
 
 @dataclass(frozen=True)
 class FieldSpec:
     """One synced field. `name` is the field's canonical name (used in the
-    snapshot and the Sync log); `airtable` / `sheets` override the column name
-    on that side, for when the two tools don't use the same name."""
+    snapshot and the Sync log); `airtable` / `sheets` / `notion` override the
+    column name in that tool, for when the tools don't use the same name."""
 
     name: str
     type: str = "text"
     airtable: str | None = None
     sheets: str | None = None
+    notion: str | None = None
 
     def column(self, side: str) -> str:
-        """This field's column name in the given tool ("airtable" or "sheets")."""
+        """This field's column name in the given tool ("airtable", "sheets" or "notion")."""
         return getattr(self, side, None) or self.name
 
 
@@ -94,12 +96,42 @@ class SheetsConfig:
 
 
 @dataclass
+class NotionConfig:
+    token: str
+    database_id: str
+    data_source: str = ""  # only needed if the database has several data sources
+    requests_per_second: float = 2.5  # Notion allows about 3/s per integration
+
+
+@dataclass
 class Config:
     schema: Schema
     settings: Settings
-    airtable: AirtableConfig
-    sheets: SheetsConfig
+    airtable: AirtableConfig | None = None
+    sheets: SheetsConfig | None = None
+    notion: NotionConfig | None = None
+    # The synced tools, in order. With two, they sync with each other. With
+    # three, the first is the hub: each other tool syncs with it in turn.
+    sides: tuple[str, ...] = ("airtable", "sheets")
     path: Path = field(default_factory=lambda: Path("sync.toml"))
+
+    @property
+    def hub(self) -> str:
+        return self.sides[0]
+
+    @property
+    def pairs(self) -> list[tuple[str, str]]:
+        """(hub, other) for every other tool, in the configured order."""
+        return [(self.hub, other) for other in self.sides[1:]]
+
+    def state_path(self, other: str) -> str:
+        """The first pair keeps `state_path`; later pairs get their own file next to it,
+        e.g. sync_state-notion.db."""
+        base = self.settings.state_path
+        if other == self.sides[1] or base == ":memory:":
+            return base
+        p = Path(base)
+        return str(p.with_name(f"{p.stem}-{other}{p.suffix}"))
 
 
 def load_dotenv(path: str | Path = ".env") -> list[str]:
@@ -183,31 +215,52 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(f"config file not found: {path} (copy sync.example.toml to start)")
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     sync = raw.get("sync", {})
-    at = raw.get("airtable", {})
-    gs = raw.get("sheets", {})
+    # SYNC_SIDES (e.g. "airtable,sheets,notion") overrides the file, so a scheduled
+    # workflow can add a tool with a repository variable instead of a code change.
+    raw_sides = os.environ.get("SYNC_SIDES", "").strip() or sync.get("sides", ["airtable", "sheets"])
+    if isinstance(raw_sides, str):
+        raw_sides = [s for s in raw_sides.split(",") if s.strip()]
+    sides = tuple(str(s).strip().lower() for s in raw_sides)
+    if unknown := [s for s in sides if s not in SIDES]:
+        raise ConfigError(f"sides: unknown tool {', '.join(unknown)} (choose from {', '.join(SIDES)})")
+    if len(sides) not in (2, 3) or len(set(sides)) != len(sides):
+        raise ConfigError("sides must list two or three different tools, e.g. [\"airtable\", \"sheets\"]")
 
     schema = build_schema(raw.get("fields", []), sync)
     settings = Settings(
-        tie_breaker=sync.get("tie_breaker", "airtable"),
+        tie_breaker=sync.get("tie_breaker", sides[0]),
         max_delete_fraction=float(sync.get("max_delete_fraction", 0.5)),
         mass_delete_min_records=int(sync.get("mass_delete_min_records", 10)),
         state_path=str(_expand(sync.get("state_path", "sync_state.db"))),
     )
-    if settings.tie_breaker not in ("airtable", "sheets"):
-        raise ConfigError("tie_breaker must be 'airtable' or 'sheets'")
+    if settings.tie_breaker not in sides:
+        raise ConfigError(f"tie_breaker must be one of the synced tools: {', '.join(sides)}")
 
-    airtable = AirtableConfig(
-        token=os.environ.get("AIRTABLE_TOKEN", ""),
-        base_id=_require(at, "base_id", "airtable"),
-        table=_require(at, "table", "airtable"),
-        requests_per_second=float(at.get("requests_per_second", 4.0)),
-    )
-    sheets = SheetsConfig(
-        spreadsheet_id=_require(gs, "spreadsheet_id", "sheets"),
-        worksheet=_require(gs, "worksheet", "sheets"),
-        log_worksheet=str(gs.get("log_worksheet", "Sync log")),
-        requests_per_minute=float(gs.get("requests_per_minute", 50.0)),
-        credentials_json=os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", ""),
-        credentials_file=os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", ""),
-    )
-    return Config(schema=schema, settings=settings, airtable=airtable, sheets=sheets, path=path)
+    cfg = Config(schema=schema, settings=settings, sides=sides, path=path)
+    if "airtable" in sides:
+        at = raw.get("airtable", {})
+        cfg.airtable = AirtableConfig(
+            token=os.environ.get("AIRTABLE_TOKEN", ""),
+            base_id=_require(at, "base_id", "airtable"),
+            table=_require(at, "table", "airtable"),
+            requests_per_second=float(at.get("requests_per_second", 4.0)),
+        )
+    if "sheets" in sides:
+        gs = raw.get("sheets", {})
+        cfg.sheets = SheetsConfig(
+            spreadsheet_id=_require(gs, "spreadsheet_id", "sheets"),
+            worksheet=_require(gs, "worksheet", "sheets"),
+            log_worksheet=str(gs.get("log_worksheet", "Sync log")),
+            requests_per_minute=float(gs.get("requests_per_minute", 50.0)),
+            credentials_json=os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", ""),
+            credentials_file=os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", ""),
+        )
+    if "notion" in sides:
+        no = raw.get("notion", {})
+        cfg.notion = NotionConfig(
+            token=os.environ.get("NOTION_TOKEN", ""),
+            database_id=_require(no, "database_id", "notion"),
+            data_source=str(_expand(no.get("data_source", ""))),
+            requests_per_second=float(no.get("requests_per_second", 2.5)),
+        )
+    return cfg

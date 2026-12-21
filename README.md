@@ -1,11 +1,11 @@
-# Two-Way Sync: Airtable and Google Sheets (with Conflict Handling)
+# Two-Way Sync: Airtable, Google Sheets and Notion (with Conflict Handling)
 
 [![Tests](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/tests.yml/badge.svg)](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/tests.yml)
 [![Sync](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/sync.yml/badge.svg)](https://github.com/ryanphoke/airtable-google-sheets-sync/actions/workflows/sync.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-Keeps an Airtable table and a Google Sheet in sync in both directions, so a team can work on one project tracker in whichever tool they prefer.
+Keeps an Airtable table and a Google Sheet in sync in both directions, so a team can work on one project tracker in whichever tool they prefer. A Notion database can be synced too, in place of either tool or as a third one.
 
 Syncing sounds simple until two people edit the same row, someone sorts the sheet, a row is copy-pasted, or the job crashes halfway through. This project is mostly about those cases, and every one of them has a test.
 
@@ -20,6 +20,7 @@ Syncing sounds simple until two people edit the same row, someone sorts the shee
 - **Handles additions and deletions.** Deletions are soft by default: the row on the other side gets its `Deleted` box ticked instead of disappearing. Hard deletes are one setting away.
 - **Runs on a schedule** on GitHub Actions, stays under both APIs' rate limits, and **never creates duplicates**, even after a crash or a lost state file. Each run posts a readable report (what changed, which conflicts were resolved) on its Actions page.
 - **Maps columns that are named differently** in each tool ("Due Date" in Airtable, "Deadline" in Sheets) with one line of config.
+- **Adds tools as adapters.** Notion is the third: sync any two of Airtable, Sheets and Notion, or all three, with one tool as the hub ([Three tools](#three-tools-airtable-sheets-and-notion)).
 
 ## How it works
 
@@ -59,7 +60,7 @@ Values are normalized before comparing. Airtable omits empty fields where Sheets
 
 ## Edge cases handled
 
-Each row links to the test that proves it (103 tests, under 1 s, no network).
+Each row links to the test that proves it (137 tests, under 1 s, no network).
 
 | Edge case | What happens | Test |
 |---|---|---|
@@ -79,6 +80,7 @@ Each row links to the test that proves it (103 tests, under 1 s, no network).
 | Crash after writing IDs, before creating | Re-run creates exactly once | `test_crash_after_id_write_back_does_not_duplicate_on_rerun` |
 | Crash after writing, before saving state | Re-run recognises it's already in sync | `test_crash_after_create_but_before_state_commit_does_not_duplicate` |
 | State database lost (cache evicted) | Rebuilt from both sides; no duplicates; newest still wins | `test_lost_state_database_does_not_duplicate_anything` |
+| Empty row added and left blank (e.g. Notion's "+ New") | Ignored until someone types in it; then synced as a new record | `test_a_blank_row_without_an_id_is_ignored_until_someone_types_in_it` |
 | Row deleted while the sync is running | Its copy is not created (no orphan) | `test_row_that_vanishes_before_its_id_is_written_is_not_copied` |
 | Two runs overlap | Second run blocked by a lock; stale locks expire | `test_overlapping_runs_are_blocked_by_the_lock` |
 | Sheet sorted, or rows inserted mid-sync | Rows found again by ID (or content), not position | `test_records_are_matched_by_id_not_row_position`, [test_sheets_adapter.py](tests/test_sheets_adapter.py) `test_id_is_written_to_the_right_row_even_after_rows_shift` |
@@ -91,6 +93,14 @@ Each row links to the test that proves it (103 tests, under 1 s, no network).
 | Airtable 429 rate limit | Waits Airtable's 30 s penalty, retries | [test_airtable_adapter.py](tests/test_airtable_adapter.py) `test_rate_limit_response_waits_30_seconds_and_retries` |
 | Transient 5xx / network errors | Exponential back-off with jitter; 4xx fails fast | [test_ratelimit_and_state.py](tests/test_ratelimit_and_state.py) |
 | More than 100 Airtable records / more than 10 writes | Paged reads, writes batched in tens | `test_fetch_pages_through_everything`, `test_writes_are_batched_in_tens` |
+| Notion property missing or the wrong type | Every problem listed before anything is read or written | [test_notion_adapter.py](tests/test_notion_adapter.py) `test_every_problem_with_the_database_is_reported_before_anything_is_read` |
+| Notion title, text, select, status, number, checkbox, date | Read and written in each property type's own shape; "Status" can be a select or a status | `test_values_of_each_property_type_are_read_in_canonical_form`, `test_creates_use_each_property_types_shape` |
+| Text longer than Notion's 2,000 characters per run | Split into runs; reads back identical | `test_long_text_is_split_into_runs_and_reads_back_the_same` |
+| Notion page trashed while the sync runs | Its copy is not created | `test_an_id_for_a_page_trashed_mid_run_is_reported_as_not_written` |
+| Notion 429 rate limit | Waits for `Retry-After`, retries | `test_rate_limit_waits_for_retry_after` |
+| Three tools: an edit in Notion | Reaches Airtable and Sheets in the same run | [test_hub.py](tests/test_hub.py) `test_an_edit_in_the_last_tool_reaches_the_first_in_the_same_run` |
+| Three tools: a row deleted in one | Flagged `Deleted` in both others | `test_deleting_in_one_tool_flags_the_row_deleted_in_both_others` |
+| Three tools: new rows in all three at once | Each reaches all three, one ID each | `test_new_rows_in_each_tool_reach_all_three_in_one_run` |
 
 ## The Sync log
 
@@ -131,6 +141,12 @@ Create a [personal access token](https://airtable.com/create/tokens) with `data.
 - Create a Google Cloud service account with the Sheets API enabled, download its JSON key, and **share the spreadsheet with the service account's email** as Editor.
 - Open **Extensions → Apps Script**, paste [apps_script/last_modified.gs](apps_script/last_modified.gs) and save. It stamps `Last Modified` whenever a person edits a row. That's how Sheets gets per-row timestamps; without it, conflicts fall back to the tie-breaker.
 
+### Notion (optional)
+- Create an [internal integration](https://www.notion.so/profile/integrations) with *Read content*, *Update content* and *Insert content*, and copy its secret into `NOTION_TOKEN`.
+- Open the database, choose **⋯ → Connections** and add the integration. Put the 32-character ID from the database's URL into `NOTION_DATABASE_ID`.
+- Give the database your synced properties, plus `Sync ID` (Text) and `Deleted` (Checkbox). Text fields can be the title, Text, URL, email or phone; selects can be Select or Status. Notion's own *last edited time* is used for conflicts, so there's no Last Modified column to add.
+- Map the field that should be the page title, e.g. `notion = "Name"` on `Project` (already in the example config). `python -m twoway_sync check` lists anything missing or of the wrong type.
+
 ### 3. Configure and run locally
 ```bash
 cp sync.example.toml sync.toml      # adjust table/tab names and [[fields]]
@@ -152,10 +168,15 @@ type = "date"
 sheets = "Deadline"    # the Google Sheets header (or `airtable = "..."` for the Airtable side)
 ```
 
+### Three tools: Airtable, Sheets and Notion
+Set `sides = ["airtable", "sheets", "notion"]` in `sync.toml` (or `SYNC_SIDES=airtable,sheets,notion`). The first tool is the hub: each run syncs Airtable ↔ Sheets, then Airtable ↔ Notion, each pair with its own snapshot (`sync_state.db`, `sync_state-notion.db`). Every record keeps one Sync ID in all three tools. If the Notion pair changed anything in Airtable, the Sheets pair runs once more, so one run carries an edit from any tool to the other two. Conflicts from both pairs go to the same Sync log tab, with a value column for each tool.
+
+Any two tools work the same way without a hub, e.g. `sides = ["airtable", "notion"]`.
+
 ### 4. Schedule it (GitHub Actions)
 [.github/workflows/sync.yml](.github/workflows/sync.yml) runs the sync **every 2 hours**, and on demand from the Actions tab (*Run workflow*, optionally as a dry run). Two hours fits Airtable's free plan, which allows 1,000 API requests a month; this schedule uses about 360. On a paid plan, change the cron to `*/5 * * * *` for every 5 minutes, GitHub's minimum.
 
-Add the repository secrets `AIRTABLE_TOKEN`, `AIRTABLE_BASE_ID`, `GOOGLE_SHEET_ID` and `GOOGLE_SERVICE_ACCOUNT_JSON` (the key file's contents). A `concurrency` group keeps runs from overlapping. The SQLite snapshot is carried between runs in the Actions cache; if it is ever evicted, the next run rebuilds it safely (see the edge-cases table).
+Add the repository secrets `AIRTABLE_TOKEN`, `AIRTABLE_BASE_ID`, `GOOGLE_SHEET_ID` and `GOOGLE_SERVICE_ACCOUNT_JSON` (the key file's contents). To add Notion, also add `NOTION_TOKEN` and `NOTION_DATABASE_ID`, and set the repository *variable* `SYNC_SIDES` to `airtable,sheets,notion`. A `concurrency` group keeps runs from overlapping. The SQLite snapshot is carried between runs in the Actions cache; if it is ever evicted, the next run rebuilds it safely (see the edge-cases table).
 
 Each run writes a report to its page in the Actions tab:
 
@@ -183,6 +204,7 @@ If a run is refused (for example by the mass-deletion guard), the report says so
 |---|---|---|
 | Airtable | 5 requests/s per base; a 429 blocks for 30 s | Token bucket at 4/s; 100-record pages; writes in batches of 10; honours the 30 s penalty |
 | Google Sheets | 60 write requests/min per user | Token bucket at 50/min (burst 10); one read + one batched write per phase. A quiet run is **3 requests** (open the sheet and tab, one read), a busy one about 7 |
+| Notion | About 3 requests/s per integration; 429 with `Retry-After` | Token bucket at 2.5/s; 100-page queries; honours `Retry-After`. Notion has no batch writes, so each changed record is one request. A quiet run is 3 requests (database, schema, one query) |
 
 ## Design decisions
 
@@ -192,7 +214,8 @@ If a run is refused (for example by the mass-deletion guard), the report says so
 - **Row order isn't synced.** Order is a per-person view preference (that's half the reason people pick different tools), and Airtable's API can't set it anyway: order belongs to each view, not the records. To make both tools look the same, give both the same sort (e.g. Due Date).
 - **No content matching for new rows.** Two rows both called "Kickoff" might be different meetings; guessing would merge them. Only the ID links records.
 - **Refuse suspicious runs.** If a side suddenly returns nothing, or a run would delete more than half the records, it stops without changing anything.
-- **Tools are adapters.** The engine never talks to Airtable or Sheets directly; each tool is one adapter with three methods (`fetch`, `assign_ids`, `apply`). Syncing Notion, HubSpot or a database instead means writing one new adapter; the conflict, deletion and duplicate handling come for free.
+- **Tools are adapters.** The engine never talks to a tool directly; each tool is one adapter with three methods (`fetch`, `assign_ids`, `apply`). Notion was added this way without changing the engine, and HubSpot or a database would be the same: one new adapter, with the conflict, deletion and duplicate handling already done.
+- **Three tools through a hub, not a three-way merge.** Each pair keeps the proven two-way logic and its own snapshot; the hub passes changes along. A second pass in the same run means nobody waits for the next schedule.
 
 ## Project layout
 
@@ -204,10 +227,12 @@ src/twoway_sync/
   ratelimit.py        token bucket + retry/back-off
   adapters/airtable.py  REST API: paging, batches of 10, 429 handling
   adapters/sheets.py    gspread: header mapping, row relocation, Sync log tab
+  adapters/notion.py    REST API: data source lookup, property types, schema check, trash
+  hub.py              three tools: one pair per tool through the hub, second pass
   adapters/memory.py    in-memory side for tests and the demo
   summary.py          the Markdown run report for GitHub Actions
   demo.py, cli.py
-tests/                103 tests; fakes.py emulates the Airtable API and a worksheet
+tests/                137 tests; fakes.py emulates the Airtable and Notion APIs and a worksheet
 apps_script/          per-row Last Modified stamp for Sheets
 .github/workflows/    scheduled sync + test matrix
 ```
@@ -215,6 +240,8 @@ apps_script/          per-row Last Modified stamp for Sheets
 ## Limitations
 
 - Synced field types: text, single select, number, checkbox, date. Attachments, linked records and multi-selects are not synced.
+- Notion: a Status property only accepts options that already exist in the database (select options are created as needed). Notion reports edit times to the minute, so two edits in the same minute fall to the tie-breaker.
+- With three tools, if the two tools that aren't the hub change the *same field* of the same record between runs, the one listed first wins (the hub's modified time moves when the sync writes to it). Both values are in the Sync log. Edits to different fields are always both kept.
 - Conflict timestamps are per record (that's what Airtable provides), so "newest" means the record edited most recently.
 - GitHub's cron can start a few minutes late under load. For tighter timing, run the same `python -m twoway_sync run` from Lambda or any scheduler; the lock prevents overlaps.
 

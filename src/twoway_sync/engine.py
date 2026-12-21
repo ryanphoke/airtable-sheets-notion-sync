@@ -178,8 +178,10 @@ class SyncEngine:
         for rec in records:
             if rec.sync_id:
                 groups.setdefault(rec.sync_id, []).append(rec)
-            else:
+            elif any(rec.fields.get(f, "") for f in self.fields):
                 needs_id.append(rec)
+            # else: a blank row with no ID (an empty row someone added, or Notion's
+            # "+ New" left untouched). Ignored until someone types something in it.
 
         out: dict[str, SourceRecord] = {}
         for sid, group in groups.items():

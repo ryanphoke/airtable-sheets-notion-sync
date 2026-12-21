@@ -23,10 +23,11 @@ def run_summary(
     requests: dict[str, object],
     when: datetime,
     dry_run: bool = False,
+    pair: str = "",
 ) -> str:
     sides = list(plan.ops)
     title = "Sync dry run (nothing written)" if dry_run else "Sync run"
-    lines = [f"### {title}: {when:%Y-%m-%d %H:%M} UTC", ""]
+    lines = [f"### {title}: {when:%Y-%m-%d %H:%M} UTC" + (f", {pair}" if pair else ""), ""]
 
     if all(ops.is_empty() for ops in plan.ops.values()):
         # (The snapshot may still be refreshed, e.g. after another runner synced.)
@@ -48,7 +49,9 @@ def run_summary(
             values = " | ".join(_md(e.values.get(s, "")) for s in sides)
             lines.append(f"| {e.event} | {_md(e.field)} | {values} | {labels.get(e.winner, e.winner)} | {_md(e.detail)} |")
 
-    lines += ["", "API requests: " + ", ".join(f"{labels.get(k, k)} {v}" for k, v in requests.items()), ""]
+    if requests:
+        lines += ["", "API requests: " + ", ".join(f"{labels.get(k, k)} {v}" for k, v in requests.items())]
+    lines.append("")
     return "\n".join(lines)
 
 
